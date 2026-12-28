@@ -204,6 +204,25 @@ def test_print_grid_uses_raster_envelope(printer_with_mock):
     assert any(b.startswith(bytes([0x1D, 0x76, 0x30, 0x00])) for b in transport.sent)
 
 
+def test_print_odt_uses_raster_envelope(printer_with_mock, monkeypatch):
+    from PIL import Image
+    from luckjingle import rendering
+
+    p, transport = printer_with_mock
+    captured = {}
+
+    def fake_odt(path, *, width, page_range=None, dither="floyd", threshold=128):
+        captured["path"] = path
+        captured["width"] = width
+        captured["page_range"] = page_range
+        return [Image.new("1", (width, 10), color=255)]
+
+    monkeypatch.setattr(rendering, "odt_pages_to_images", fake_odt)
+    asyncio.run(p.print_odt("note.odt", page_range="1"))
+    assert captured == {"path": "note.odt", "width": 384, "page_range": "1"}
+    assert any(b.startswith(bytes([0x1D, 0x76, 0x30, 0x00])) for b in transport.sent)
+
+
 # ---------------------------------------------------------------------------
 # Preflight
 # ---------------------------------------------------------------------------

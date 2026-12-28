@@ -33,7 +33,7 @@ _luckjingle_print() {
     words=("${COMP_WORDS[@]}")
 
     local subcommands="scan gatt-map raw info status watch
-        print-text print print-image print-pdf print-qr print-barcode print-grid
+        print-text print print-image print-pdf print-odt print-qr print-barcode print-grid
         set-density set-speed set-paper-type set-heating set-shuttime set-width set-time reset
         completions"
 
@@ -88,7 +88,7 @@ _luckjingle_print() {
                 opts="$print_common --font-size --bold --align" ;;
             print-image)
                 opts="$print_common --dither --threshold" ;;
-            print-pdf)
+            print-pdf|print-odt)
                 opts="$print_common --pages --dither --threshold" ;;
             print-qr)
                 opts="$print_common --box-size" ;;
@@ -148,7 +148,7 @@ _luckjingle_print() {
             fi
             return 0
             ;;
-        print-image|print-pdf)
+        print-image|print-pdf|print-odt)
             # Position 0 = mac, position 1 = file -> default file completion
             if [ $pos_idx -eq 0 ]; then
                 COMPREPLY=($(compgen -W "$(_luckjingle_print_macs)" -- "$cur"))

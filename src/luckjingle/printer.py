@@ -278,6 +278,22 @@ class Printer:
                                                dither=dither, threshold=threshold)
         return await self.print_images(images, mode=mode, force=force)
 
+    async def print_odt(
+        self,
+        path: str | Path,
+        *,
+        mode: protocol.PrintMode | str = protocol.PrintMode.NORMAL,
+        page_range: Optional[str] = None,
+        dither: rendering.Dither = "floyd",
+        threshold: int = 128,
+        force: bool = False,
+    ) -> Optional[bytes]:
+        preset = protocol.get_preset(mode)
+        images = rendering.odt_pages_to_images(path, width=preset.print_width,
+                                               page_range=page_range,
+                                               dither=dither, threshold=threshold)
+        return await self.print_images(images, mode=mode, force=force)
+
     async def print_qr(
         self,
         data: str,

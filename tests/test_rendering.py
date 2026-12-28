@@ -378,3 +378,111 @@ def test_pdf_missing_poppler_raises(monkeypatch):
         rendering.pdf_pages_to_images("whatever.pdf", width=384)
     assert "poppler" in str(exc.value)
     assert "pdftoppm" in str(exc.value)
+
+
+# ---------------------------------------------------------------------------
+# ODT rendering (LibreOffice + poppler-backed) and 58mm roll template
+# ---------------------------------------------------------------------------
+
+REPO_ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
+TEMPLATE_ODT = REPO_ROOT / "templates" / "luckjingle-58mm.odt"
+
+ODT_TOOLS_AVAILABLE = PDF_TOOLS_AVAILABLE and bool(
+    __import__("shutil").which("soffice") or __import__("shutil").which("libreoffice")
+)
+
+
+def _make_test_odt(path, pages: list[str]) -> None:
+    """Create a 58mm-wide ODT with one paragraph per page."""
+    import zipfile
+    from xml.sax.saxutils import escape
+
+    with zipfile.ZipFile(TEMPLATE_ODT, "r") as src:
+        styles_xml = src.read("styles.xml")
+        manifest_xml = src.read("META-INF/manifest.xml")
+        meta_xml = src.read("meta.xml")
+
+    body_parts = []
+    for idx, text in enumerate(pages):
+        style = "PageBreakPara" if idx > 0 else "Standard"
+        body_parts.append(f'<text:p text:style-name="{style}">{escape(text)}</text:p>')
+    content_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+    xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+    xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+    xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+    office:version="1.2">
+  <office:automatic-styles>
+    <style:style style:name="PageBreakPara" style:family="paragraph" style:parent-style-name="Standard">
+      <style:paragraph-properties fo:break-before="page"/>
+    </style:style>
+  </office:automatic-styles>
+  <office:body>
+    <office:text>
+      {''.join(body_parts)}
+    </office:text>
+  </office:body>
+</office:document-content>
+"""
+    with zipfile.ZipFile(path, "w") as dst:
+        dst.writestr("mimetype", "application/vnd.oasis.opendocument.text", compress_type=zipfile.ZIP_STORED)
+        dst.writestr("META-INF/manifest.xml", manifest_xml, compress_type=zipfile.ZIP_DEFLATED)
+        dst.writestr("meta.xml", meta_xml, compress_type=zipfile.ZIP_DEFLATED)
+        dst.writestr("styles.xml", styles_xml, compress_type=zipfile.ZIP_DEFLATED)
+        dst.writestr("content.xml", content_xml, compress_type=zipfile.ZIP_DEFLATED)
+
+
+def test_odt_template_exists_and_matches_58mm_roll():
+    import zipfile
+
+    assert TEMPLATE_ODT.is_file()
+    with zipfile.ZipFile(TEMPLATE_ODT, "r") as zf:
+        assert zf.namelist()[0] == "mimetype"
+        assert zf.read("mimetype") == b"application/vnd.oasis.opendocument.text"
+        styles = zf.read("styles.xml").decode("utf-8")
+        assert 'fo:page-width="58mm"' in styles
+
+
+@pytest.mark.skipif(not ODT_TOOLS_AVAILABLE, reason="LibreOffice or poppler-utils not installed")
+def test_odt_template_renders_to_384px_bilevel_image():
+    images = rendering.odt_pages_to_images(TEMPLATE_ODT, width=384)
+    assert len(images) == 1
+    img = images[0]
+    assert img.mode == "1"
+    assert img.width == 384
+    expected_h = round(384 * (100.0 / 58.0))
+    assert abs(img.height - expected_h) <= 4
+
+
+@pytest.mark.skipif(not ODT_TOOLS_AVAILABLE, reason="LibreOffice or poppler-utils not installed")
+def test_odt_pages_to_images_renders_text_and_respects_page_range(tmp_path):
+    odt = tmp_path / "note.odt"
+    _make_test_odt(odt, ["Hello LuckJingle", "Second page"])
+    images = rendering.odt_pages_to_images(odt, width=384)
+    assert len(images) == 2
+    for img in images:
+        assert img.mode == "1"
+        assert img.width == 384
+        # Rendered text must produce black ink pixels (bit 0 in mode "1").
+        assert any(b != 0xFF for b in img.tobytes())
+
+    only_second = rendering.odt_pages_to_images(odt, width=384, page_range="2")
+    assert len(only_second) == 1
+
+
+@pytest.mark.skipif(not ODT_TOOLS_AVAILABLE, reason="LibreOffice or poppler-utils not installed")
+def test_odt_pages_to_images_missing_file_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        rendering.odt_pages_to_images(tmp_path / "nope.odt", width=384)
+
+
+def test_odt_missing_libreoffice_raises(monkeypatch):
+    def fake_which(name, *a, **kw):
+        return None
+
+    monkeypatch.setattr(rendering.shutil, "which", fake_which)
+    with pytest.raises(rendering.MissingDependencyError) as exc:
+        rendering.odt_pages_to_images("whatever.odt", width=384)
+    assert "libreoffice" in str(exc.value).lower()
+    assert "soffice" in str(exc.value).lower()

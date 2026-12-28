@@ -226,6 +226,15 @@ async def cmd_print_pdf(args) -> int:
     return EXIT_OK
 
 
+async def cmd_print_odt(args) -> int:
+    async with Printer(args.mac) as p:
+        await p.print_odt(args.file, mode=args.mode, page_range=args.pages,
+                          dither=args.dither, threshold=args.threshold,
+                          force=args.force)
+    print(f"Printed {args.file} to {args.mac}.")
+    return EXIT_OK
+
+
 async def cmd_print_qr(args) -> int:
     async with Printer(args.mac) as p:
         await p.print_qr(args.data, mode=args.mode, box_size=args.box_size,
@@ -383,6 +392,14 @@ def build_parser() -> argparse.ArgumentParser:
     _add_dither_args(s)
     _add_print_common(s)
     s.set_defaults(handler=cmd_print_pdf)
+
+    s = sub.add_parser("print-odt", help="Render LibreOffice ODT pages and print each (stacked).")
+    _mac_arg(s)
+    s.add_argument("file", help="Path to ODT file")
+    s.add_argument("--pages", default=None, help="Page range, e.g. '1,3,5-7' (default: all)")
+    _add_dither_args(s)
+    _add_print_common(s)
+    s.set_defaults(handler=cmd_print_odt)
 
     s = sub.add_parser("print-qr", help="Generate a QR code and print it.")
     _mac_arg(s)

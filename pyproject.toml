@@ -63,6 +63,7 @@ packages = ["src/luckjingle"]
 [tool.hatch.build.targets.sdist]
 include = [
     "src/luckjingle",
+    "templates",
     "tests",
     "README.md",
     "PROTOCOL.md",

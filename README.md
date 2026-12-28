@@ -98,6 +98,10 @@ luckjingle-print print-image AA:BB:CC:DD:EE:FF logo.png --dither threshold --thr
 luckjingle-print print-pdf AA:BB:CC:DD:EE:FF document.pdf
 luckjingle-print print-pdf AA:BB:CC:DD:EE:FF document.pdf --pages 1,3,5-7
 
+# LibreOffice Writer (.odt) — a 58 mm paper-roll template is in templates/luckjingle-58mm.odt
+luckjingle-print print-odt AA:BB:CC:DD:EE:FF templates/luckjingle-58mm.odt
+luckjingle-print print-odt AA:BB:CC:DD:EE:FF note.odt --pages 1-2
+
 # QR codes
 luckjingle-print print-qr AA:BB:CC:DD:EE:FF "https://example.com/hello"
 
@@ -172,7 +176,8 @@ Runtime deps (bleak, pillow, qrcode, python-barcode, numpy) are installed by
 `uv sync`. PDF rendering uses the native **poppler-utils** command line — on
 Arch this is the `poppler` package (installed on most systems by default);
 on Debian/Ubuntu it's `poppler-utils`; on macOS `brew install poppler`.
-Nothing to install via pip.
+ODT rendering additionally uses headless **LibreOffice** (`soffice` /
+`libreoffice`) to export to PDF before rasterising. Nothing to install via pip.
 
 ## Out of scope
 

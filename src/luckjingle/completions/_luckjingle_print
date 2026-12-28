@@ -28,6 +28,7 @@ _luckjingle_print() {
         'print:Alias for print-text'
         'print-image:Print PNG/JPG image file'
         'print-pdf:Print PDF pages'
+        'print-odt:Print LibreOffice ODT pages'
         'print-qr:Generate and print QR code'
         'print-barcode:Generate and print 1D barcode'
         'print-grid:Print ruled/grid/lined paper'
@@ -97,6 +98,14 @@ _luckjingle_print() {
                         '--threshold[binary threshold]:threshold:' \
                         ':mac:_luckjingle_macs' \
                         ':pdf file:_files'
+                    ;;
+                print-odt)
+                    _arguments $print_common \
+                        '--pages[page range e.g. 1,3,5-7]:range:' \
+                        '--dither[dithering]:dither:(floyd threshold none)' \
+                        '--threshold[binary threshold]:threshold:' \
+                        ':mac:_luckjingle_macs' \
+                        ':odt file:_files'
                     ;;
                 print-qr)
                     _arguments $print_common \

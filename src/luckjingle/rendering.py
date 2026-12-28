@@ -10,6 +10,8 @@ Optional dependencies:
 - PDF rendering shells out to the native `poppler-utils` command line
   (pdftoppm + pdfinfo) — on Arch this is the `poppler` package, present on
   most systems by default. Nothing to install via pip.
+- ODT rendering converts `.odt` to PDF via headless LibreOffice (`soffice` or
+  `libreoffice`), then delegates to the PDF pipeline.
 
 Missing deps raise `MissingDependencyError` at call time with an actionable
 install hint, so the CLI runs without them until the specific feature is
@@ -377,6 +379,80 @@ def _parse_page_range(spec: Optional[str], total: int) -> list[int]:
             if 0 <= i < total:
                 out.append(i)
     return out
+
+
+# ---------------------------------------------------------------------------
+# ODT rendering (via headless LibreOffice -> PDF -> poppler-utils)
+# ---------------------------------------------------------------------------
+
+def odt_pages_to_images(
+    path: str | Path,
+    *,
+    width: int = protocol.DEFAULT_PRINT_WIDTH_PX,
+    page_range: Optional[str] = None,
+    dither: Dither = "floyd",
+    threshold: int = 128,
+) -> list[Image.Image]:
+    """Render LibreOffice ODT pages to 1-bit images sized to the printer width.
+
+    Converts the document to PDF using headless LibreOffice (`soffice` or
+    `libreoffice`) in an isolated user profile, then renders the PDF via
+    `pdf_pages_to_images()`.
+    """
+    lo_bin = shutil.which("soffice") or shutil.which("libreoffice")
+    if not lo_bin:
+        raise MissingDependencyError(
+            "ODT rendering requires LibreOffice (`soffice` or `libreoffice` not on PATH). "
+            "Install it natively: "
+            "Arch: `sudo pacman -S libreoffice-fresh`; "
+            "Debian/Ubuntu: `sudo apt install libreoffice-writer`; "
+            "macOS: `brew install --cask libreoffice`."
+        )
+    odt_path = Path(path)
+    if not odt_path.is_file():
+        raise FileNotFoundError(odt_path)
+
+    with tempfile.TemporaryDirectory(prefix="luckjingle-odt") as tmp:
+        tmp_path = Path(tmp)
+        profile_dir = tmp_path / "profile"
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        cmd = [
+            lo_bin,
+            f"-env:UserInstallation={profile_dir.as_uri()}",
+            "--headless",
+            "--norestore",
+            "--convert-to", "pdf",
+            "--outdir", str(out_dir),
+            str(odt_path),
+        ]
+        try:
+            result = subprocess.run(cmd, check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or exc.stdout or "").strip()
+            raise RuntimeError(
+                f"LibreOffice failed to convert {odt_path.name!r} to PDF "
+                f"(exit {exc.returncode}): {detail}"
+            ) from exc
+
+        pdf_path = out_dir / f"{odt_path.stem}.pdf"
+        if not pdf_path.is_file():
+            candidates = sorted(out_dir.glob("*.pdf"))
+            if not candidates:
+                detail = (result.stderr or result.stdout or "").strip()
+                raise RuntimeError(
+                    f"LibreOffice did not produce a PDF for {odt_path.name!r}"
+                    + (f": {detail}" if detail else "")
+                )
+            pdf_path = candidates[0]
+
+        return pdf_pages_to_images(
+            pdf_path,
+            width=width,
+            page_range=page_range,
+            dither=dither,
+            threshold=threshold,
+        )
 
 
 # ---------------------------------------------------------------------------

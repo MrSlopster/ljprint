@@ -107,7 +107,7 @@ def test_print_alias_has_mode_and_force_flags():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("cmd", [
-    "print-text", "print", "print-image", "print-pdf",
+    "print-text", "print", "print-image", "print-pdf", "print-odt",
     "print-qr", "print-barcode", "print-grid",
 ])
 def test_print_subcommands_have_mode_and_force(cmd):
@@ -124,6 +124,8 @@ def _min_args(cmd):
         return ["some.png"]
     if cmd == "print-pdf":
         return ["some.pdf"]
+    if cmd == "print-odt":
+        return ["some.odt"]
     if cmd == "print-qr":
         return ["data"]
     if cmd == "print-barcode":
@@ -289,6 +291,7 @@ def test_completions_bash_prints_complete_F(capsys):
     out = capsys.readouterr().out
     assert "complete -F _luckjingle_print" in out
     assert "_init_completion" in out or "COMP_WORDS" in out  # bash idiom
+    assert "print-odt" in out
 
 
 def test_completions_bash_registers_canonical_command_names(capsys):
@@ -312,6 +315,7 @@ def test_completions_zsh_prints_compdef(capsys):
     out = capsys.readouterr().out
     assert out.startswith("#compdef ")
     assert "_describe" in out  # zsh idiom
+    assert "print-odt" in out
 
 
 def test_completions_zsh_registers_canonical_command_names(capsys):
