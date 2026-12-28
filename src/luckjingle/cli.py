@@ -515,6 +515,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     except FileNotFoundError as exc:
         sys.stderr.write(f"File not found: {exc.filename}\n")
         return EXIT_BAD_ARG
+    except ValueError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return EXIT_BAD_ARG
     except Exception as exc:
         LOGGER.error("%s", exc)
         return EXIT_ERROR

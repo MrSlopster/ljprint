@@ -275,6 +275,20 @@ def test_grid_unknown_style_raises():
         rendering.grid_to_image("bogus")  # type: ignore[arg-type]
 
 
+def test_grid_invalid_cols_or_rows_raises():
+    with pytest.raises(ValueError):
+        rendering.grid_to_image("grid", rows=5, cols=0)
+    with pytest.raises(ValueError):
+        rendering.grid_to_image("ruled", rows=0)
+
+
+def test_grid_right_border_is_visible():
+    img = rendering.grid_to_image("grid", width=384, rows=4, cols=8)
+    px = img.load()
+    assert px is not None
+    assert px[383, 0] == 0
+
+
 # ---------------------------------------------------------------------------
 # Page-range parser
 # ---------------------------------------------------------------------------
@@ -301,6 +315,15 @@ def test_parse_page_range_mixed():
 
 def test_parse_page_range_open_ended_span():
     assert rendering._parse_page_range("3-", 5) == [2, 3, 4]
+
+
+def test_parse_page_range_open_start_span():
+    assert rendering._parse_page_range("-3", 5) == [0, 1, 2]
+
+
+def test_parse_page_range_invalid_raises():
+    with pytest.raises(ValueError, match="invalid page range"):
+        rendering._parse_page_range("abc", 5)
 
 
 def test_parse_page_range_out_of_bounds_clamped():
@@ -339,6 +362,14 @@ def test_pdf_pages_to_images_respects_page_range(tmp_path):
     pdf = tmp_path / "doc.pdf"
     _make_test_pdf(pdf, pages=5)
     images = rendering.pdf_pages_to_images(pdf, width=384, page_range="2,4")
+    assert len(images) == 2
+
+
+@pytest.mark.skipif(not PDF_TOOLS_AVAILABLE, reason="poppler-utils not installed")
+def test_pdf_pages_to_images_out_of_order_range(tmp_path):
+    pdf = tmp_path / "doc.pdf"
+    _make_test_pdf(pdf, pages=4)
+    images = rendering.pdf_pages_to_images(pdf, width=384, page_range="4,1")
     assert len(images) == 2
 
 

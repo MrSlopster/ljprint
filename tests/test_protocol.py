@@ -131,6 +131,15 @@ def test_cmd_feed_dots_uses_esc_j():
     assert protocol.cmd_feed_dots(255) == bytes([0x1B, 0x4A, 0xFF])
 
 
+def test_cmd_feed_dots_rejects_out_of_range():
+    import pytest
+
+    with pytest.raises(ValueError):
+        protocol.cmd_feed_dots(-1)
+    with pytest.raises(ValueError):
+        protocol.cmd_feed_dots(256)
+
+
 def test_cmd_form_feed():
     assert protocol.cmd_form_feed() == bytes([0x1D, 0x0C])
 
@@ -140,6 +149,13 @@ def test_cmd_raster_image_header_matches_gs_v_0():
     out = protocol.cmd_raster_image(pixels, bytes_per_row=2, height_px=2)
     assert out[:8] == bytes([0x1D, 0x76, 0x30, 0x00]) + struct.pack("<HH", 2, 2)
     assert out[8:] == pixels
+
+
+def test_cmd_raster_image_rejects_uint16_overflow():
+    import pytest
+
+    with pytest.raises(ValueError):
+        protocol.cmd_raster_image(b"", bytes_per_row=1, height_px=70000)
 
 
 # ---------------------------------------------------------------------------

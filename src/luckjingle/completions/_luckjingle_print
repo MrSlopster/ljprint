@@ -15,6 +15,24 @@ _luckjingle_macs() {
     _describe 'printer MAC' macs
 }
 
+_luckjingle_file_or_mac() {
+    local label="$1"
+    local glob="$2"
+    if [[ -n "$LUCKJINGLE_PRINTER" ]]; then
+        if [[ -n "$glob" ]]; then
+            _alternative \
+                "files:${label}:_files -g '${glob}'" \
+                'macs:printer MAC:_luckjingle_macs'
+        else
+            _alternative \
+                "files:${label}:_files" \
+                'macs:printer MAC:_luckjingle_macs'
+        fi
+    else
+        _luckjingle_macs
+    fi
+}
+
 _luckjingle_print() {
     local -a subcommands
     subcommands=(
@@ -88,7 +106,7 @@ _luckjingle_print() {
                     _arguments $print_common \
                         '--dither[dithering]:dither:(floyd threshold none)' \
                         '--threshold[binary threshold]:threshold:' \
-                        ':mac:_luckjingle_macs' \
+                        ':image file or MAC: _luckjingle_file_or_mac "image file" ""' \
                         ':image file:_files'
                     ;;
                 print-pdf)
@@ -96,16 +114,16 @@ _luckjingle_print() {
                         '--pages[page range e.g. 1,3,5-7]:range:' \
                         '--dither[dithering]:dither:(floyd threshold none)' \
                         '--threshold[binary threshold]:threshold:' \
-                        ':mac:_luckjingle_macs' \
-                        ':pdf file:_files'
+                        ':pdf file or MAC: _luckjingle_file_or_mac "pdf file" "*.[pP][dD][fF]"' \
+                        ':pdf file:_files -g "*.[pP][dD][fF]"'
                     ;;
                 print-odt)
                     _arguments $print_common \
                         '--pages[page range e.g. 1,3,5-7]:range:' \
                         '--dither[dithering]:dither:(floyd threshold none)' \
                         '--threshold[binary threshold]:threshold:' \
-                        ':mac:_luckjingle_macs' \
-                        ':odt file:_files'
+                        ':odt file or MAC: _luckjingle_file_or_mac "odt file" "*.[oO][dD][tT]"' \
+                        ':odt file:_files -g "*.[oO][dD][tT]"'
                     ;;
                 print-qr)
                     _arguments $print_common \
@@ -115,8 +133,8 @@ _luckjingle_print() {
                     ;;
                 print-barcode)
                     _arguments $print_common \
-                        ':barcode type:(code128 code39 code93 ean13 ean8 ean14 isbn isbn13 issn jan upc upca gs1)' \
                         ':mac:_luckjingle_macs' \
+                        ':barcode type:(code128 code39 code93 ean13 ean8 ean14 isbn isbn13 issn jan upc upca gs1)' \
                         ':data to encode:'
                     ;;
                 print-grid)

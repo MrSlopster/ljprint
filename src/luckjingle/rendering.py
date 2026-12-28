@@ -88,10 +88,9 @@ def binarise(img: Image.Image, dither: Dither = "floyd", threshold: int = 128) -
     if dither == "floyd":
         return gray.convert("1", dither=Image.Dither.FLOYDSTEINBERG)
     if dither in ("threshold", "none"):
-        import numpy as np
-        arr = np.asarray(gray)
-        bw = np.where(arr >= threshold, 255, 0).astype(np.uint8)
-        return Image.fromarray(bw, mode="L").convert("1", dither=Image.Dither.NONE)
+        return gray.point(lambda v: 255 if v >= threshold else 0).convert(
+            "1", dither=Image.Dither.NONE
+        )
     raise ValueError(f"unknown dither mode: {dither!r}")
 
 
@@ -289,7 +288,7 @@ def pdf_pages_to_images(
     images: list[Image.Image] = []
     with tempfile.TemporaryDirectory(prefix="luckjingle-pdf") as tmp:
         prefix = Path(tmp) / "page"
-        first, last = indices[0] + 1, indices[-1] + 1  # pdftoppm is 1-based
+        first, last = min(indices) + 1, max(indices) + 1  # pdftoppm is 1-based
         cmd = ["pdftoppm", "-png", "-r", f"{dpi:.2f}", "-f", str(first), "-l", str(last)]
         if first == last:
             cmd.append("-singlefile")
@@ -367,17 +366,22 @@ def _parse_page_range(spec: Optional[str], total: int) -> list[int]:
     if spec is None:
         return list(range(total))
     out: list[int] = []
-    for part in spec.split(","):
-        part = part.strip()
-        if "-" in part:
-            lo, hi = part.split("-", 1)
-            lo_i = int(lo) - 1
-            hi_i = int(hi) - 1 if hi else total - 1
-            out.extend(range(max(0, lo_i), min(total, hi_i + 1)))
-        else:
-            i = int(part) - 1
-            if 0 <= i < total:
-                out.append(i)
+    for raw_part in spec.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        try:
+            if "-" in part:
+                lo_s, hi_s = part.split("-", 1)
+                lo_i = int(lo_s) - 1 if lo_s.strip() else 0
+                hi_i = int(hi_s) - 1 if hi_s.strip() else total - 1
+                out.extend(range(max(0, lo_i), min(total, hi_i + 1)))
+            else:
+                i = int(part) - 1
+                if 0 <= i < total:
+                    out.append(i)
+        except ValueError as exc:
+            raise ValueError(f"invalid page range {spec!r}") from exc
     return out
 
 
@@ -427,7 +431,13 @@ def odt_pages_to_images(
             str(odt_path),
         ]
         try:
-            result = subprocess.run(cmd, check=True, capture_output=True, text=True)
+            result = subprocess.run(
+                cmd, check=True, capture_output=True, text=True, timeout=120
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"LibreOffice timed out converting {odt_path.name!r} to PDF"
+            ) from exc
         except subprocess.CalledProcessError as exc:
             detail = (exc.stderr or exc.stdout or "").strip()
             raise RuntimeError(
@@ -535,24 +545,28 @@ def grid_to_image(
     line_spacing: int = 32,
 ) -> Image.Image:
     """Render ruled/grid/lined paper template."""
+    if rows < 1:
+        raise ValueError(f"rows must be >= 1, got {rows}")
     if style == "grid":
-        rh = row_height or max(20, (rows and (width // cols) or 32))
+        if cols < 1:
+            raise ValueError(f"cols must be >= 1, got {cols}")
+        rh = row_height or max(20, width // cols)
         height = rh * rows + 4
         img = Image.new("1", (width, height), color=255)
         draw = ImageDraw.Draw(img)
         for c in range(cols + 1):
-            x = c * (width // cols)
-            draw.line([(x, 0), (x, height)], fill=0, width=1)
+            x = min(width - 1, c * (width // cols))
+            draw.line([(x, 0), (x, height - 1)], fill=0, width=1)
         for r in range(rows + 1):
-            y = r * rh
-            draw.line([(0, y), (width, y)], fill=0, width=1)
+            y = min(height - 1, r * rh)
+            draw.line([(0, y), (width - 1, y)], fill=0, width=1)
         return img
     if style in ("ruled", "lined"):
         height = line_spacing * rows + 4
         img = Image.new("1", (width, height), color=255)
         draw = ImageDraw.Draw(img)
         for r in range(rows + 1):
-            y = r * line_spacing
-            draw.line([(0, y), (width, y)], fill=0, width=1)
+            y = min(height - 1, r * line_spacing)
+            draw.line([(0, y), (width - 1, y)], fill=0, width=1)
         return img
     raise ValueError(f"unknown grid style: {style!r}")

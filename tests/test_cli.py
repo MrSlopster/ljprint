@@ -343,3 +343,53 @@ def test_completions_errors_when_shell_undetectable(capsys, monkeypatch):
     assert rc == EXIT_BAD_ARG
     err = capsys.readouterr().err
     assert "shell" in err.lower()
+
+
+def test_completions_bash_suggests_odt_files(tmp_path):
+    """Bash completion suggests filenames after `print-odt` both when
+    $LUCKJINGLE_PRINTER is set (pos 0) and after an explicit MAC (pos 1)."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if not shutil.which("bash"):
+        pytest.skip("bash not installed")
+    (tmp_path / "note.odt").write_text("x")
+    script = Path(__file__).resolve().parent.parent / "src/luckjingle/completions/luckjingle_print.bash"
+
+    res_env = subprocess.run(
+        [
+            "bash", "-c",
+            f'source "{script}"; export LUCKJINGLE_PRINTER=AA:BB:CC:DD:EE:FF; '
+            'COMP_WORDS=(ljprint print-odt note); COMP_CWORD=2; _luckjingle_print; '
+            'printf "%s\\n" "${COMPREPLY[@]}"',
+        ],
+        cwd=tmp_path, capture_output=True, text=True, check=True,
+    )
+    assert "note.odt" in res_env.stdout.splitlines()
+
+    res_mac = subprocess.run(
+        [
+            "bash", "-c",
+            f'source "{script}"; unset LUCKJINGLE_PRINTER; '
+            'COMP_WORDS=(ljprint print-odt AA:BB:CC:DD:EE:FF note); COMP_CWORD=3; _luckjingle_print; '
+            'printf "%s\\n" "${COMPREPLY[@]}"',
+        ],
+        cwd=tmp_path, capture_output=True, text=True, check=True,
+    )
+    assert "note.odt" in res_mac.stdout.splitlines()
+
+
+def test_completions_zsh_suggests_odt_files_when_env_set(capsys):
+    rc = main(["completions", "--shell", "zsh"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "_luckjingle_file_or_mac" in out
+    assert ':odt file or MAC: _luckjingle_file_or_mac "odt file"' in out
+
+
+def test_main_returns_bad_arg_on_value_error(monkeypatch, capsys):
+    monkeypatch.setenv(protocol.DEFAULT_MAC_ENV, "AA:BB:CC:DD:EE:FF")
+    rc = main(["raw", "not-valid-hex"])
+    assert rc == EXIT_BAD_ARG
+    assert "error:" in capsys.readouterr().err.lower()

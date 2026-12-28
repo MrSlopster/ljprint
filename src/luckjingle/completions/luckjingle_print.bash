@@ -116,9 +116,11 @@ _luckjingle_print() {
     while [ $i -lt $cword ]; do
         local w="${words[i]}"
         if [[ "$w" == -* ]]; then
-            # Skip the value of a non-numeric-value flag too
+            # Skip the value of flags that take an argument
             case "$w" in
-                --mode|--align|--dither|--style|--shell|--btype)
+                --mode|--align|--dither|--style|--shell|--btype|\
+                --duration|--interval|--threshold|--font-size|--box-size|\
+                --rows|--cols|--line-spacing|--pages)
                     i=$((i+1)) ;;
             esac
         else
@@ -133,8 +135,16 @@ _luckjingle_print() {
             return 0
             ;;
         print-barcode)
-            # Position 0 = btype, position 1 = data
+            # Position 0 = mac (or btype when $LUCKJINGLE_PRINTER is set), position 1 = btype
             if [ $pos_idx -eq 0 ]; then
+                if [ -n "$LUCKJINGLE_PRINTER" ]; then
+                    COMPREPLY=($(compgen -W "$barcodes $(_luckjingle_print_macs)" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -W "$(_luckjingle_print_macs)" -- "$cur"))
+                fi
+                return 0
+            fi
+            if [ $pos_idx -eq 1 ]; then
                 COMPREPLY=($(compgen -W "$barcodes" -- "$cur"))
                 return 0
             fi
@@ -149,12 +159,22 @@ _luckjingle_print() {
             return 0
             ;;
         print-image|print-pdf|print-odt)
-            # Position 0 = mac, position 1 = file -> default file completion
+            # Position 0 = file (when $LUCKJINGLE_PRINTER is set) or mac; position 1 = file
             if [ $pos_idx -eq 0 ]; then
-                COMPREPLY=($(compgen -W "$(_luckjingle_print_macs)" -- "$cur"))
+                if [ -n "$LUCKJINGLE_PRINTER" ]; then
+                    compopt -o filenames 2>/dev/null
+                    COMPREPLY=($(compgen -f -- "$cur") $(compgen -W "$(_luckjingle_print_macs)" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -W "$(_luckjingle_print_macs)" -- "$cur"))
+                fi
                 return 0
             fi
-            # Fall through to default filename completion
+            if [ $pos_idx -eq 1 ]; then
+                compopt -o filenames 2>/dev/null
+                COMPREPLY=($(compgen -f -- "$cur"))
+                return 0
+            fi
+            return 0
             ;;
         raw)
             # Position 0 = mac, position 1 = hex
