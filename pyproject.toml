@@ -1,6 +1,6 @@
 [project]
 name = "luckjingle-print"
-version = "0.4.0"
+version = "0.6.0"
 description = "BLE CLI for LuckJingle / DingDang thermal printers (reverse-engineered protocol)."
 readme = "README.md"
 requires-python = ">=3.10"

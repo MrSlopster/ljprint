@@ -90,9 +90,11 @@ luckjingle-print print-text AA:BB:CC:DD:EE:FF "Title" --font-size 48 --bold --al
 luckjingle-print print-text AA:BB:CC:DD:EE:FF "tattoo stencil" --mode tattoo
 fortune | luckjingle-print print -             # can also be used via stdin
 
-# Image files (PNG/JPG) — auto-scaled to printer width
+# Image files (PNG/JPG/PSD) — auto-scaled to printer width
+# A 384×800 px (203 DPI) GIMP/Krita template is in templates/luckjingle-58mm.psd
 luckjingle-print print-image AA:BB:CC:DD:EE:FF photo.jpg
 luckjingle-print print-image AA:BB:CC:DD:EE:FF logo.png --dither threshold --threshold 100
+luckjingle-print print-image AA:BB:CC:DD:EE:FF templates/luckjingle-58mm.psd
 
 # PDF (multi-page is auto-stacked)
 luckjingle-print print-pdf AA:BB:CC:DD:EE:FF document.pdf

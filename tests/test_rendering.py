@@ -417,6 +417,17 @@ def test_pdf_missing_poppler_raises(monkeypatch):
 
 REPO_ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
 TEMPLATE_ODT = REPO_ROOT / "templates" / "luckjingle-58mm.odt"
+TEMPLATE_PSD = REPO_ROOT / "templates" / "luckjingle-58mm.psd"
+
+
+def test_psd_template_exists_and_renders_to_384px_bilevel():
+    assert TEMPLATE_PSD.is_file()
+    src = Image.open(TEMPLATE_PSD)
+    assert src.format == "PSD"
+    assert src.size == (384, 800)
+    out = rendering.image_file_to_image(TEMPLATE_PSD, width=384)
+    assert out.mode == "1"
+    assert out.size == (384, 800)
 
 ODT_TOOLS_AVAILABLE = PDF_TOOLS_AVAILABLE and bool(
     __import__("shutil").which("soffice") or __import__("shutil").which("libreoffice")
