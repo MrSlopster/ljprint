@@ -345,47 +345,57 @@ def test_completions_errors_when_shell_undetectable(capsys, monkeypatch):
     assert "shell" in err.lower()
 
 
-def test_completions_bash_suggests_odt_files(tmp_path):
-    """Bash completion suggests filenames after `print-odt` both when
-    $LUCKJINGLE_PRINTER is set (pos 0) and after an explicit MAC (pos 1)."""
+@pytest.mark.parametrize("cmd,fname", [
+    ("print-image", "photo.png"),
+    ("print-pdf", "doc.pdf"),
+    ("print-odt", "note.odt"),
+])
+def test_completions_bash_suggests_files_for_all_file_commands(tmp_path, cmd, fname):
+    """Bash completion suggests filenames after print-image/print-pdf/print-odt
+    at pos 0 (with or without $LUCKJINGLE_PRINTER) and at pos 1 after a MAC."""
     import shutil
     import subprocess
     from pathlib import Path
 
     if not shutil.which("bash"):
         pytest.skip("bash not installed")
-    (tmp_path / "note.odt").write_text("x")
+    (tmp_path / fname).write_text("x")
+    stem = fname.split(".")[0]
     script = Path(__file__).resolve().parent.parent / "src/luckjingle/completions/luckjingle_print.bash"
 
-    res_env = subprocess.run(
-        [
-            "bash", "-c",
-            f'source "{script}"; export LUCKJINGLE_PRINTER=AA:BB:CC:DD:EE:FF; '
-            'COMP_WORDS=(ljprint print-odt note); COMP_CWORD=2; _luckjingle_print; '
-            'printf "%s\\n" "${COMPREPLY[@]}"',
-        ],
-        cwd=tmp_path, capture_output=True, text=True, check=True,
-    )
-    assert "note.odt" in res_env.stdout.splitlines()
+    for env_setup in ("export LUCKJINGLE_PRINTER=AA:BB:CC:DD:EE:FF", "unset LUCKJINGLE_PRINTER"):
+        res_pos0 = subprocess.run(
+            [
+                "bash", "-c",
+                f'source "{script}"; {env_setup}; '
+                f'COMP_WORDS=(ljprint {cmd} {stem}); COMP_CWORD=2; _luckjingle_print; '
+                'printf "%s\\n" "${COMPREPLY[@]}"',
+            ],
+            cwd=tmp_path, capture_output=True, text=True, check=True,
+        )
+        assert fname in res_pos0.stdout.splitlines()
 
-    res_mac = subprocess.run(
+    res_pos1 = subprocess.run(
         [
             "bash", "-c",
             f'source "{script}"; unset LUCKJINGLE_PRINTER; '
-            'COMP_WORDS=(ljprint print-odt AA:BB:CC:DD:EE:FF note); COMP_CWORD=3; _luckjingle_print; '
+            f'COMP_WORDS=(ljprint {cmd} AA:BB:CC:DD:EE:FF {stem}); COMP_CWORD=3; _luckjingle_print; '
             'printf "%s\\n" "${COMPREPLY[@]}"',
         ],
         cwd=tmp_path, capture_output=True, text=True, check=True,
     )
-    assert "note.odt" in res_mac.stdout.splitlines()
+    assert fname in res_pos1.stdout.splitlines()
 
 
-def test_completions_zsh_suggests_odt_files_when_env_set(capsys):
+def test_completions_zsh_suggests_files_for_all_file_commands(capsys):
     rc = main(["completions", "--shell", "zsh"])
     assert rc == 0
     out = capsys.readouterr().out
     assert "_luckjingle_file_or_mac" in out
+    assert ':image file or MAC: _luckjingle_file_or_mac "image file"' in out
+    assert ':pdf file or MAC: _luckjingle_file_or_mac "pdf file"' in out
     assert ':odt file or MAC: _luckjingle_file_or_mac "odt file"' in out
+    assert "${addr//:/\\\\:}" in out
 
 
 def test_main_returns_bad_arg_on_value_error(monkeypatch, capsys):
@@ -393,3 +403,83 @@ def test_main_returns_bad_arg_on_value_error(monkeypatch, capsys):
     rc = main(["raw", "not-valid-hex"])
     assert rc == EXIT_BAD_ARG
     assert "error:" in capsys.readouterr().err.lower()
+
+
+@pytest.mark.parametrize("bad", ["0", "-1", "nan", "inf"])
+def test_watch_and_scan_reject_non_positive_timing(bad):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["watch", "AA:BB:CC:DD:EE:FF", "--interval", bad])
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["scan", "--duration", bad])
+
+
+def test_main_reports_filename_for_manual_file_not_found(monkeypatch, capsys):
+    import luckjingle.cli as cli_mod
+    from luckjingle import rendering
+
+    monkeypatch.setenv(protocol.DEFAULT_MAC_ENV, "AA:BB:CC:DD:EE:FF")
+
+    class _StubPrinter:
+        def __init__(self, *a, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def print_pdf(self, path, **kw):
+            rendering.pdf_pages_to_images(path)
+
+    monkeypatch.setattr(cli_mod, "Printer", _StubPrinter)
+    rc = main(["print-pdf", "/nonexistent/missing.pdf"])
+    assert rc == EXIT_BAD_ARG
+    err = capsys.readouterr().err
+    assert "missing.pdf" in err
+    assert "None" not in err
+
+
+def test_completions_bash_preserves_spaces_and_handles_verbose_flag(tmp_path):
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if not shutil.which("bash"):
+        pytest.skip("bash not installed")
+    (tmp_path / "my file.odt").write_text("x")
+    script = Path(__file__).resolve().parent.parent / "src/luckjingle/completions/luckjingle_print.bash"
+
+    res = subprocess.run(
+        [
+            "bash", "-c",
+            f'cur=KEEP; source "{script}"; '
+            'COMP_WORDS=(ljprint -v print-odt "my "); COMP_CWORD=3; _luckjingle_print; '
+            'printf "CUR=%s\\n" "$cur"; printf "%s\\n" "${COMPREPLY[@]}"',
+        ],
+        cwd=tmp_path, capture_output=True, text=True, check=True,
+    )
+    lines = res.stdout.splitlines()
+    assert "CUR=KEEP" in lines
+    assert "my file.odt" in lines
+
+
+def test_completions_zsh_source_does_not_error():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if not shutil.which("zsh"):
+        pytest.skip("zsh not installed")
+    script = Path(__file__).resolve().parent.parent / "src/luckjingle/completions/_luckjingle_print"
+    res = subprocess.run(
+        ["zsh", "-f", "-c", f'autoload -Uz compinit; compinit -D; source "{script}"'],
+        capture_output=True, text=True, check=True,
+    )
+    assert res.stderr == ""
+
+
+def test_completions_only_suggest_supported_barcodes():
+    import barcode
+
+    for shell in ("bash", "zsh"):
+        from importlib import resources
+        fname = "luckjingle_print.bash" if shell == "bash" else "_luckjingle_print"
+        text = (resources.files("luckjingle") / "completions" / fname).read_text()
+        assert "code93" not in text
+    for btype in ("code128", "code39", "ean13", "ean8", "ean14", "isbn", "isbn13", "issn", "jan", "upc", "upca", "gs1"):
+        assert barcode.get_barcode_class(btype) is not None

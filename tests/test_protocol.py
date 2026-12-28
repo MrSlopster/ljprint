@@ -137,6 +137,8 @@ def test_cmd_feed_dots_rejects_out_of_range():
     with pytest.raises(ValueError):
         protocol.cmd_feed_dots(-1)
     with pytest.raises(ValueError):
+        protocol.cmd_feed_dots(0)
+    with pytest.raises(ValueError):
         protocol.cmd_feed_dots(256)
 
 
@@ -156,6 +158,13 @@ def test_cmd_raster_image_rejects_uint16_overflow():
 
     with pytest.raises(ValueError):
         protocol.cmd_raster_image(b"", bytes_per_row=1, height_px=70000)
+
+
+def test_cmd_raster_image_rejects_length_mismatch():
+    import pytest
+
+    with pytest.raises(ValueError, match="payload length"):
+        protocol.cmd_raster_image(b"\x00", bytes_per_row=1, height_px=2)
 
 
 # ---------------------------------------------------------------------------

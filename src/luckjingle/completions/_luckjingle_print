@@ -11,23 +11,33 @@
 
 _luckjingle_macs() {
     local -a macs
-    macs=(${(f)"$(bluetoothctl devices 2>/dev/null | awk '/^Device/ {print $2}')"})
+    local _dev addr name
+    while read -r _dev addr name; do
+        [[ -n "$addr" ]] && macs+=("${addr//:/\\:}:${name:-printer}")
+    done < <(bluetoothctl devices 2>/dev/null | grep '^Device ')
     _describe 'printer MAC' macs
 }
 
 _luckjingle_file_or_mac() {
     local label="$1"
     local glob="$2"
+    if [[ -n "$glob" ]]; then
+        _alternative \
+            "files:${label}:_files -g '${glob}'" \
+            'macs:printer MAC:_luckjingle_macs'
+    else
+        _alternative \
+            "files:${label}:_files" \
+            'macs:printer MAC:_luckjingle_macs'
+    fi
+}
+
+_luckjingle_barcode_or_mac() {
+    local -a btypes=(code128 code39 ean13 ean8 ean14 isbn isbn13 issn jan upc upca gs1)
     if [[ -n "$LUCKJINGLE_PRINTER" ]]; then
-        if [[ -n "$glob" ]]; then
-            _alternative \
-                "files:${label}:_files -g '${glob}'" \
-                'macs:printer MAC:_luckjingle_macs'
-        else
-            _alternative \
-                "files:${label}:_files" \
-                'macs:printer MAC:_luckjingle_macs'
-        fi
+        _alternative \
+            'barcodes:barcode type:compadd -a btypes' \
+            'macs:printer MAC:_luckjingle_macs'
     else
         _luckjingle_macs
     fi
@@ -106,8 +116,8 @@ _luckjingle_print() {
                     _arguments $print_common \
                         '--dither[dithering]:dither:(floyd threshold none)' \
                         '--threshold[binary threshold]:threshold:' \
-                        ':image file or MAC: _luckjingle_file_or_mac "image file" ""' \
-                        ':image file:_files'
+                        ':image file or MAC: _luckjingle_file_or_mac "image file" "*.(#i)(png|jpg|jpeg|webp|bmp|gif|tif|tiff|psd)"' \
+                        ':image file:_files -g "*.(#i)(png|jpg|jpeg|webp|bmp|gif|tif|tiff|psd)"'
                     ;;
                 print-pdf)
                     _arguments $print_common \
@@ -133,8 +143,8 @@ _luckjingle_print() {
                     ;;
                 print-barcode)
                     _arguments $print_common \
-                        ':mac:_luckjingle_macs' \
-                        ':barcode type:(code128 code39 code93 ean13 ean8 ean14 isbn isbn13 issn jan upc upca gs1)' \
+                        ':barcode type or MAC: _luckjingle_barcode_or_mac' \
+                        ':barcode type:(code128 code39 ean13 ean8 ean14 isbn isbn13 issn jan upc upca gs1)' \
                         ':data to encode:'
                     ;;
                 print-grid)
@@ -157,4 +167,8 @@ _luckjingle_print() {
     esac
 }
 
-_luckjingle_print "$@"
+if [[ "${funcstack[1]}" == "_luckjingle_print" ]]; then
+    _luckjingle_print "$@"
+elif (( $+functions[compdef] )); then
+    compdef _luckjingle_print luckjingle-print ljprint luckjingle_print
+fi

@@ -49,7 +49,7 @@ luckjingle-print completions --shell bash \
   | sudo tee /etc/bash_completion.d/luckjingle-print
 
 # Or per-user via eval in ~/.bashrc:
-echo 'eval "$(--project /path/to/ljprint luckjingle-print completions --shell bash)"' >> ~/.bashrc
+echo 'eval "$(uv run --project /path/to/ljprint luckjingle-print completions --shell bash)"' >> ~/.bashrc
 ```
 
 **Zsh:**
@@ -100,7 +100,7 @@ luckjingle-print print-image AA:BB:CC:DD:EE:FF templates/luckjingle-58mm.psd
 luckjingle-print print-pdf AA:BB:CC:DD:EE:FF document.pdf
 luckjingle-print print-pdf AA:BB:CC:DD:EE:FF document.pdf --pages 1,3,5-7
 
-# LibreOffice Writer (.odt) — a 58 mm paper-roll template is in templates/luckjingle-58mm.odt
+# LibreOffice Writer (.odt) — a 48×100 mm printable-area template for the 58 mm roll is in templates/luckjingle-58mm.odt
 luckjingle-print print-odt AA:BB:CC:DD:EE:FF templates/luckjingle-58mm.odt
 luckjingle-print print-odt AA:BB:CC:DD:EE:FF note.odt --pages 1-2
 

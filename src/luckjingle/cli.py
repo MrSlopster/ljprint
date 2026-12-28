@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import math
 import os
 import pathlib
 import sys
@@ -44,6 +45,16 @@ EXIT_PREFLIGHT = 4
 # ---------------------------------------------------------------------------
 # Argparse helpers
 # ---------------------------------------------------------------------------
+
+def _positive_float(value: str) -> float:
+    try:
+        num = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid float value: {value!r}") from exc
+    if not math.isfinite(num) or num <= 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number > 0, got {value!r}")
+    return num
+
 
 def _add_print_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--mode", default="normal",
@@ -148,15 +159,12 @@ async def cmd_watch(args) -> int:
         def listener(kind: str, payload: bytes):
             print(f"[event] {kind}: {payload.hex()}")
         p.transport.add_event_listener(listener)
-        try:
-            while True:
-                status = await p.get_status()
-                battery = await p.get_battery()
-                battery_s = f"{battery}%" if battery is not None else "?"
-                print(f"  status={status}  battery={battery_s}")
-                await asyncio.sleep(args.interval)
-        except asyncio.CancelledError:
-            pass
+        while True:
+            status = await p.get_status()
+            battery = await p.get_battery()
+            battery_s = f"{battery}%" if battery is not None else "?"
+            print(f"  status={status}  battery={battery_s}")
+            await asyncio.sleep(args.interval)
     return EXIT_OK
 
 
@@ -332,7 +340,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # ---- utility ----
     s = sub.add_parser("scan", help="Scan for nearby LuckJingle printers.")
-    s.add_argument("--duration", type=float, default=10.0,
+    s.add_argument("--duration", type=_positive_float, default=10.0,
                    help="Scan duration in seconds (default: 10)")
     s.set_defaults(handler=cmd_scan)
 
@@ -356,7 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("watch", help="Poll status and stream async printer events.")
     _mac_arg(s)
-    s.add_argument("--interval", type=float, default=5.0,
+    s.add_argument("--interval", type=_positive_float, default=5.0,
                    help="Seconds between status polls (default: 5)")
     s.set_defaults(handler=cmd_watch)
 
@@ -513,7 +521,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         sys.stderr.write(f"Error: {exc}\n")
         return EXIT_ERROR
     except FileNotFoundError as exc:
-        sys.stderr.write(f"File not found: {exc.filename}\n")
+        sys.stderr.write(f"File not found: {exc.filename or exc}\n")
         return EXIT_BAD_ARG
     except ValueError as exc:
         sys.stderr.write(f"Error: {exc}\n")

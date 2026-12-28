@@ -40,6 +40,7 @@ class Printer:
         self.mac = mac
         self._transport: Optional[PrinterTransport] = transport
         self._owns_transport = transport is None
+        self._job_lock = asyncio.Lock()
 
     # -----------------------------------------------------------------
     # Lifecycle
@@ -75,6 +76,8 @@ class Printer:
         reply = await self.transport.exchange(protocol.cmd_status(), timeout=5.0)
         if not reply:
             raise RuntimeError("printer did not reply to status query")
+        if len(reply) != 1:
+            raise RuntimeError(f"unexpected status reply ({len(reply)} bytes): {reply.hex()}")
         return protocol.decode_status(reply[0])
 
     async def get_battery(self) -> Optional[int]:
@@ -142,39 +145,47 @@ class Printer:
     # Settings
     # -----------------------------------------------------------------
 
+    async def _send_ack(self, cmd: bytes, label: str) -> bytes:
+        reply = await self.transport.send(cmd, wait_for=True)
+        if not reply:
+            raise RuntimeError(f"printer did not acknowledge {label}")
+        if not (reply.startswith(b"OK") or reply[0] == 0xAA):
+            raise RuntimeError(f"unexpected acknowledgement for {label}: {reply.hex()}")
+        return reply
+
     async def set_density(self, level: int) -> None:
-        await self.transport.send(protocol.cmd_set_density(level), wait_for=True)
+        await self._send_ack(protocol.cmd_set_density(level), "set_density")
 
     async def set_speed(self, speed: int) -> None:
-        await self.transport.send(protocol.cmd_set_speed(speed), wait_for=True)
+        await self._send_ack(protocol.cmd_set_speed(speed), "set_speed")
 
     async def set_paper_type(self, kind: int, mask: int) -> None:
-        await self.transport.send(protocol.cmd_set_paper_type(kind, mask), wait_for=True)
+        await self._send_ack(protocol.cmd_set_paper_type(kind, mask), "set_paper_type")
 
     async def set_heating_level(self, level: int) -> None:
-        await self.transport.send(protocol.cmd_set_heating_level(level), wait_for=True)
+        await self._send_ack(protocol.cmd_set_heating_level(level), "set_heating_level")
 
     async def set_shuttime(self, minutes: int) -> None:
-        await self.transport.send(protocol.cmd_set_shuttime(minutes), wait_for=True)
+        await self._send_ack(protocol.cmd_set_shuttime(minutes), "set_shuttime")
 
     async def set_width(self, pixels: int) -> None:
-        await self.transport.send(protocol.cmd_set_width(pixels), wait_for=True)
+        await self._send_ack(protocol.cmd_set_width(pixels), "set_width")
 
     async def set_printer_mode(self, mode: int) -> None:
-        await self.transport.send(protocol.cmd_set_printer_mode(mode), wait_for=True)
+        await self._send_ack(protocol.cmd_set_printer_mode(mode), "set_printer_mode")
 
     async def set_rtc(self, when: Optional[float] = None) -> None:
         """Sync the printer's RTC to the given epoch (default: now)."""
         when = when if when is not None else time.time()
         t = time.localtime(when)
-        await self.transport.send(
+        await self._send_ack(
             protocol.cmd_set_time(0, t.tm_year, t.tm_mon, t.tm_mday,
                                   t.tm_hour, t.tm_min, t.tm_sec),
-            wait_for=True,
+            "set_rtc",
         )
 
     async def recovery(self) -> None:
-        await self.transport.send(protocol.cmd_recovery(), wait_for=True)
+        await self._send_ack(protocol.cmd_recovery(), "recovery")
 
     # -----------------------------------------------------------------
     # Print pipeline
@@ -345,14 +356,24 @@ class Printer:
         end_line_dots: Optional[int],
     ) -> Optional[bytes]:
         dots = end_line_dots if end_line_dots is not None else preset.end_line_dots
+        # Validate and build the feed command before writing anything so an
+        # invalid `end_line_dots` never leaves a half-printed job on paper.
+        feed_cmd = protocol.cmd_feed_dots(dots)
         LOGGER.debug("print job: mode=%s, payload=%d bytes, end-line dots=%d",
                      preset.name, len(payload), dots)
-        await self.transport.send(protocol.cmd_enable_printer(3))
-        await self.transport.send(protocol.cmd_wakeup())
-        if preset.paper_type_cmd:
-            await self.transport.send(preset.paper_type_cmd, wait_for=True)
-        await asyncio.sleep(0.05)
-        await self.transport.send(payload)
-        await self.transport.send(protocol.cmd_feed_dots(dots))
-        reply = await self.transport.send(protocol.cmd_stop_print_job(), wait_for=True, timeout=30.0)
-        return reply
+        async with self._job_lock:
+            await self.transport.send(protocol.cmd_enable_printer(3))
+            await self.transport.send(protocol.cmd_wakeup())
+            if preset.paper_type_cmd:
+                await self._send_ack(preset.paper_type_cmd, f"paper_type ({preset.name})")
+            await asyncio.sleep(0.05)
+            await self.transport.send(payload)
+            await self.transport.send(feed_cmd)
+            reply = await self.transport.send(
+                protocol.cmd_stop_print_job(), wait_for=True, timeout=30.0
+            )
+            if not reply or not (reply.startswith(b"OK") or reply[0] == 0xAA):
+                raise RuntimeError(
+                    f"unexpected stop_print_job reply: {reply.hex() if reply else 'None'}"
+                )
+            return reply

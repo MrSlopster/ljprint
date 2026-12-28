@@ -27,10 +27,10 @@ _luckjingle_print() {
     # Manual parse — don't rely on _init_completion, which misbehaves when
     # invoked outside an interactive Tab context (leaves $cur empty).
     COMPREPLY=()
-    cur="${COMP_WORDS[COMP_CWORD]}"
-    prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cword=$COMP_CWORD
-    words=("${COMP_WORDS[@]}")
+    local cur="${COMP_WORDS[COMP_CWORD]}"
+    local prev="${COMP_WORDS[COMP_CWORD-1]}"
+    local cword=$COMP_CWORD
+    local words=("${COMP_WORDS[@]}")
 
     local subcommands="scan gatt-map raw info status watch
         print-text print print-image print-pdf print-odt print-qr print-barcode print-grid
@@ -42,21 +42,49 @@ _luckjingle_print() {
     local aligns="left center right"
     local dithers="floyd threshold none"
     local styles="grid ruled lined"
-    # Common python-barcode types
-    local barcodes="code128 code39 code93 ean13 ean8 ean14 isbn isbn13 issn jan upc upca gs1"
+    # Supported python-barcode types
+    local barcodes="code128 code39 ean13 ean8 ean14 isbn isbn13 issn jan upc upca gs1"
     local numeric_args="--duration --interval --threshold --font-size --box-size
         --rows --cols --line-spacing --level --speed --heating --minutes
         --pixels --kind --mask --pages"
 
-    # 1) First positional after the binary = subcommand name
-    if [ "$cword" -eq 1 ]; then
+    # 1) Locate subcommand index (skip leading global flags like -v, -vv, --verbose)
+    local cmd_idx=1
+    while [ $cmd_idx -lt $cword ]; do
+        case "${words[cmd_idx]}" in
+            -v|-vv|--verbose) cmd_idx=$((cmd_idx+1)) ;;
+            *) break ;;
+        esac
+    done
+    if [ "$cword" -eq "$cmd_idx" ]; then
         COMPREPLY=($(compgen -W "$subcommands -h --help -v --verbose" -- "$cur"))
         return 0
     fi
 
-    local cmd="${words[1]}"
+    local cmd="${words[cmd_idx]}"
 
-    # 2) Complete option values (the word right after a --flag)
+    # 2) Complete --option=value forms
+    if [[ "$cur" == --*=* ]]; then
+        local opt="${cur%%=*}"
+        local val="${cur#*=}"
+        local choices=""
+        case "$opt" in
+            --mode)   choices="$modes" ;;
+            --align)  choices="$aligns" ;;
+            --dither) choices="$dithers" ;;
+            --style)  choices="$styles" ;;
+            --shell)  choices="bash zsh" ;;
+        esac
+        if [ -n "$choices" ]; then
+            local match
+            while IFS= read -r match; do
+                COMPREPLY+=("${opt}=${match}")
+            done < <(compgen -W "$choices" -- "$val")
+            return 0
+        fi
+    fi
+
+    # 3) Complete option values (the word right after a --flag)
     case "$prev" in
         --mode)
             COMPREPLY=($(compgen -W "$modes" -- "$cur")); return 0 ;;
@@ -112,11 +140,12 @@ _luckjingle_print() {
     # 4) Positional arguments
     # Count positionals already filled (skip flags and their values).
     local pos_idx=0
-    local i=2
+    local first_pos=""
+    local i=$((cmd_idx+1))
     while [ $i -lt $cword ]; do
         local w="${words[i]}"
         if [[ "$w" == -* ]]; then
-            # Skip the value of flags that take an argument
+            # Skip the value of flags that take a separate argument
             case "$w" in
                 --mode|--align|--dither|--style|--shell|--btype|\
                 --duration|--interval|--threshold|--font-size|--box-size|\
@@ -124,6 +153,9 @@ _luckjingle_print() {
                     i=$((i+1)) ;;
             esac
         else
+            if [ $pos_idx -eq 0 ]; then
+                first_pos="$w"
+            fi
             pos_idx=$((pos_idx+1))
         fi
         i=$((i+1))
@@ -135,7 +167,8 @@ _luckjingle_print() {
             return 0
             ;;
         print-barcode)
-            # Position 0 = mac (or btype when $LUCKJINGLE_PRINTER is set), position 1 = btype
+            # Position 0 = mac (or btype when $LUCKJINGLE_PRINTER is set);
+            # Position 1 = btype only if position 0 looks like a MAC address.
             if [ $pos_idx -eq 0 ]; then
                 if [ -n "$LUCKJINGLE_PRINTER" ]; then
                     COMPREPLY=($(compgen -W "$barcodes $(_luckjingle_print_macs)" -- "$cur"))
@@ -144,7 +177,7 @@ _luckjingle_print() {
                 fi
                 return 0
             fi
-            if [ $pos_idx -eq 1 ]; then
+            if [ $pos_idx -eq 1 ] && [[ "$first_pos" == *:* ]]; then
                 COMPREPLY=($(compgen -W "$barcodes" -- "$cur"))
                 return 0
             fi
@@ -159,19 +192,23 @@ _luckjingle_print() {
             return 0
             ;;
         print-image|print-pdf|print-odt)
-            # Position 0 = file (when $LUCKJINGLE_PRINTER is set) or mac; position 1 = file
+            # Position 0 = file or mac; position 1 = file
+            local f
             if [ $pos_idx -eq 0 ]; then
-                if [ -n "$LUCKJINGLE_PRINTER" ]; then
-                    compopt -o filenames 2>/dev/null
-                    COMPREPLY=($(compgen -f -- "$cur") $(compgen -W "$(_luckjingle_print_macs)" -- "$cur"))
-                else
-                    COMPREPLY=($(compgen -W "$(_luckjingle_print_macs)" -- "$cur"))
-                fi
+                compopt -o filenames 2>/dev/null
+                while IFS= read -r f; do
+                    COMPREPLY+=("$f")
+                done < <(compgen -f -- "$cur")
+                while IFS= read -r f; do
+                    COMPREPLY+=("$f")
+                done < <(compgen -W "$(_luckjingle_print_macs)" -- "$cur")
                 return 0
             fi
             if [ $pos_idx -eq 1 ]; then
                 compopt -o filenames 2>/dev/null
-                COMPREPLY=($(compgen -f -- "$cur"))
+                while IFS= read -r f; do
+                    COMPREPLY+=("$f")
+                done < <(compgen -f -- "$cur")
                 return 0
             fi
             return 0

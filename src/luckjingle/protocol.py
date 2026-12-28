@@ -235,9 +235,9 @@ def cmd_get_info_legacy() -> bytes:
 # ---------------------------------------------------------------------------
 
 def cmd_feed_dots(n: int) -> bytes:
-    """ESC/POS paper feed: feed n dots after printing (1B 4A n)."""
-    if not 0 <= n <= 0xFF:
-        raise ValueError(f"feed dots must be in 0..255, got {n}")
+    """ESC/POS paper feed: feed n dots after printing (1B 4A n, 1-255)."""
+    if not 1 <= n <= 0xFF:
+        raise ValueError(f"feed dots must be in 1..255, got {n}")
     return bytes([0x1B, 0x4A, n])
 
 
@@ -255,6 +255,12 @@ def cmd_raster_image(pixel_bytes: bytes, bytes_per_row: int, height_px: int) -> 
         raise ValueError(f"bytes_per_row must fit in uint16, got {bytes_per_row}")
     if not 0 <= height_px <= 0xFFFF:
         raise ValueError(f"height_px must fit in uint16 (<= 65535), got {height_px}")
+    expected_len = bytes_per_row * height_px
+    if len(pixel_bytes) != expected_len:
+        raise ValueError(
+            f"raster payload length {len(pixel_bytes)} does not match "
+            f"{bytes_per_row} * {height_px} ({expected_len})"
+        )
     header = bytes([0x1D, 0x76, 0x30, 0x00]) + _u16_le(bytes_per_row) + _u16_le(height_px)
     return header + pixel_bytes
 

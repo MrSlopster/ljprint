@@ -27,7 +27,7 @@ import tempfile
 from pathlib import Path
 from typing import Iterable, Literal, Optional
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from . import protocol
 
@@ -77,6 +77,22 @@ def to_width(img: Image.Image, width: int) -> Image.Image:
     return img.resize((width, new_h), Image.Resampling.LANCZOS)
 
 
+def _to_grayscale(img: Image.Image) -> Image.Image:
+    """Convert any PIL image to 8-bit grayscale ("L") without corrupting
+    alpha channels, 16-bit depth, or 1-bit bilevel sources."""
+    if img.mode == "P" and "transparency" in img.info:
+        img = img.convert("RGBA")
+    if img.mode in ("RGBA", "LA", "PA", "RGBa"):
+        rgba = img.convert("RGBA")
+        bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        return Image.alpha_composite(bg, rgba).convert("L")
+    if img.mode == "I" or img.mode.startswith("I;16"):
+        return img.point(lambda v: v * (255.0 / 65535.0)).convert("L")
+    if img.mode == "L":
+        return img
+    return img.convert("L")
+
+
 def binarise(img: Image.Image, dither: Dither = "floyd", threshold: int = 128) -> Image.Image:
     """Convert any PIL image to mode "1" using the chosen algorithm.
 
@@ -84,7 +100,7 @@ def binarise(img: Image.Image, dither: Dither = "floyd", threshold: int = 128) -
     luminance value at and above which a pixel becomes white (default 128,
     matching PrinterImageProcessor.getBitmapByteArray).
     """
-    gray = img.convert("L")
+    gray = _to_grayscale(img)
     if dither == "floyd":
         return gray.convert("1", dither=Image.Dither.FLOYDSTEINBERG)
     if dither in ("threshold", "none"):
@@ -100,7 +116,7 @@ def to_width_bilevel(img: Image.Image, width: int) -> Image.Image:
     Resizing must happen before binarising: PIL forces NEAREST resampling on
     mode-"1" images, which aliases thin features (barcode bars, QR modules).
     """
-    gray = to_width(img.convert("L"), width)
+    gray = to_width(_to_grayscale(img), width)
     return gray.point(lambda v: 255 if v >= 128 else 0).convert("1", dither=Image.Dither.NONE)
 
 
@@ -206,12 +222,19 @@ def text_to_image(
                 cur = w
         lines.extend(_break_long_word(cur, fits))
 
-    bbox = font.getbbox("Ag")
-    line_h = int(bbox[3]) + line_gap
+    sample_bbox = font.getbbox("Ag")
+    min_top = min(
+        [int(sample_bbox[1])] + [int(font.getbbox(ln)[1]) for ln in lines if ln]
+    )
+    max_bottom = max(
+        [int(sample_bbox[3])] + [int(font.getbbox(ln)[3]) for ln in lines if ln]
+    )
+    y_offset = max(0, -min_top)
+    line_h = max(1, (max_bottom - min(0, min_top)) + line_gap)
     height = max(1, line_h * len(lines))
     img = Image.new("1", (width, height), color=255)
     draw = ImageDraw.Draw(img)
-    y = 0
+    y = y_offset
     for ln in lines:
         text_w = draw.textlength(ln, font=font)
         if align == "center":
@@ -237,7 +260,8 @@ def image_file_to_image(
     threshold: int = 128,
 ) -> Image.Image:
     img = Image.open(path)
-    img = to_width(img, width)
+    img = ImageOps.exif_transpose(img)
+    img = to_width(_to_grayscale(img), width)
     return binarise(img, dither=dither, threshold=threshold)
 
 
@@ -279,79 +303,92 @@ def pdf_pages_to_images(
             f"page range {page_range!r} selects no pages of a {total}-page PDF"
         )
 
-    # Render at 2x the printer width so downscaling keeps text crisp.
+    # Render only the requested pages (computing DPI per page so mixed-size
+    # PDFs keep 2x supersampling and sparse ranges like "1,1000" never render
+    # unrequested intervening pages).
     target_raster_width = width * 2
-    page_w_pt = _pdf_page_width_pt(pdf_path)
-    page_w_in = page_w_pt / 72.0 if page_w_pt > 0 else 8.27
-    dpi = max(72.0, min(target_raster_width / page_w_in, 600.0))
+    unique_pages = sorted({i + 1 for i in indices})  # 1-based
+    dpi_by_page: dict[int, float] = {}
+    for page_num in unique_pages:
+        page_w_pt = _pdf_page_width_pt(pdf_path, page_num)
+        page_w_in = page_w_pt / 72.0 if page_w_pt > 0 else 8.27
+        dpi_by_page[page_num] = max(72.0, min(target_raster_width / page_w_in, 600.0))
+
+    # Group contiguous pages with identical DPI into minimal pdftoppm runs.
+    runs: list[tuple[int, int, float]] = []
+    for page_num in unique_pages:
+        dpi = dpi_by_page[page_num]
+        if runs and runs[-1][1] + 1 == page_num and abs(runs[-1][2] - dpi) < 0.01:
+            runs[-1] = (runs[-1][0], page_num, dpi)
+        else:
+            runs.append((page_num, page_num, dpi))
 
     images: list[Image.Image] = []
     with tempfile.TemporaryDirectory(prefix="luckjingle-pdf") as tmp:
-        prefix = Path(tmp) / "page"
-        first, last = min(indices) + 1, max(indices) + 1  # pdftoppm is 1-based
-        cmd = ["pdftoppm", "-png", "-r", f"{dpi:.2f}", "-f", str(first), "-l", str(last)]
-        if first == last:
-            cmd.append("-singlefile")
-        cmd += [str(pdf_path), str(prefix)]
-        try:
-            subprocess.run(cmd, check=True, capture_output=True, text=True)
-        except subprocess.CalledProcessError as exc:
-            raise RuntimeError(
-                f"pdftoppm failed ({exc.returncode}): {exc.stderr.strip()}"
-            ) from exc
-
-        # pdftoppm only supports contiguous page ranges (-f N -l M). For a
-        # discontinuous range like "1,3" it renders everything in the span;
-        # we then pick out just the requested pages. Output filenames are
-        # prefix-N.png with document-dependent digit padding, or prefix.png
-        # with -singlefile. Scan the dir and parse page numbers to stay
-        # agnostic of the padding scheme.
         by_page: dict[int, Path] = {}
-        for f in Path(tmp).glob(f"{prefix.name}*.png"):
-            suffix = f.stem[len(prefix.name):].lstrip("-")
-            if suffix.isdigit():
-                by_page[int(suffix)] = f
-            elif suffix == "" and first == last:
-                by_page[first] = f  # -singlefile wrote prefix.png
+        for run_idx, (first, last, dpi) in enumerate(runs):
+            prefix = Path(tmp) / f"run{run_idx}"
+            cmd = [
+                "pdftoppm", "-png", "-r", f"{dpi:.2f}",
+                "-f", str(first), "-l", str(last),
+            ]
+            if first == last:
+                cmd.append("-singlefile")
+            cmd += [str(pdf_path), str(prefix)]
+            try:
+                subprocess.run(cmd, check=True, capture_output=True, text=True)
+            except subprocess.CalledProcessError as exc:
+                detail = (exc.stderr or exc.stdout or "").strip()
+                raise RuntimeError(
+                    f"pdftoppm failed ({exc.returncode}): {detail}"
+                ) from exc
+
+            for f in Path(tmp).glob(f"{prefix.name}*.png"):
+                suffix = f.stem[len(prefix.name):].lstrip("-")
+                if suffix.isdigit():
+                    by_page[int(suffix)] = f
+                elif suffix == "" and first == last:
+                    by_page[first] = f
 
         missing = [i + 1 for i in indices if (i + 1) not in by_page]
         if missing:
             raise RuntimeError(
-                f"pdftoppm did not produce requested page(s) {missing} "
-                f"(rendered span {first}-{last})"
+                f"pdftoppm did not produce requested page(s) {missing}"
             )
         for i in indices:
             img = Image.open(by_page[i + 1])
-            img = to_width(img, width)
+            img = to_width(_to_grayscale(img), width)
             images.append(binarise(img, dither=dither, threshold=threshold))
     return images
 
 
+def _run_pdfinfo(args: list[str]) -> str:
+    try:
+        result = subprocess.run(
+            ["pdfinfo", *args],
+            capture_output=True, text=True, check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()
+        raise RuntimeError(
+            f"pdfinfo failed ({exc.returncode}): {detail}"
+        ) from exc
+    return result.stdout
+
+
 def _pdf_page_count(pdf_path: Path) -> int:
     """Total page count via `pdfinfo`."""
-    result = subprocess.run(
-        ["pdfinfo", str(pdf_path)],
-        capture_output=True, text=True, check=True,
-    )
-    for line in result.stdout.splitlines():
+    stdout = _run_pdfinfo([str(pdf_path)])
+    for line in stdout.splitlines():
         if line.startswith("Pages:"):
             return int(line.split(":", 1)[1].strip())
-    raise RuntimeError(f"could not determine page count from pdfinfo output")
+    raise RuntimeError("could not determine page count from pdfinfo output")
 
 
-def _pdf_page_width_pt(pdf_path: Path) -> float:
-    """Width of page 1 in points (72 pt = 1 inch) via `pdfinfo -f 1 -l 1`.
-
-    Used to compute the DPI needed for the target raster width. Returns 0 if
-    the size can't be parsed (caller falls back to a default).
-    """
-    result = subprocess.run(
-        ["pdfinfo", "-f", "1", "-l", "1", str(pdf_path)],
-        capture_output=True, text=True, check=True,
-    )
-    for line in result.stdout.splitlines():
-        # Matches both "Page size:   595 x 842 pts (A4)" and the
-        # "Page    1 size:   595 x 842 pts (A4)" form for -f 1 -l 1.
+def _pdf_page_width_pt(pdf_path: Path, page_num: int = 1) -> float:
+    """Width of `page_num` (1-based) in points (72 pt = 1 inch) via `pdfinfo`."""
+    stdout = _run_pdfinfo(["-f", str(page_num), "-l", str(page_num), str(pdf_path)])
+    for line in stdout.splitlines():
         if "size:" in line and "pts" in line and line.startswith("Page"):
             dims = line.split("size:", 1)[1].split()
             try:
@@ -474,7 +511,7 @@ def qr_to_image(
     *,
     width: int = protocol.DEFAULT_PRINT_WIDTH_PX,
     box_size: Optional[int] = None,
-    border: int = 2,
+    border: int = 4,
 ) -> Image.Image:
     """Generate a QR code sized to the printer width."""
     try:
@@ -508,7 +545,11 @@ def barcode_to_image(
     *,
     width: int = protocol.DEFAULT_PRINT_WIDTH_PX,
 ) -> Image.Image:
-    """Generate a 1-D barcode of the given type and scale to printer width."""
+    """Generate a 1-D barcode of the given type centered on a `width`-px canvas.
+
+    Preserves crisp integer module widths so scanners reliably decode the
+    printed barcode (non-integer resampling aliases narrow bars).
+    """
     try:
         import barcode  # type: ignore
         from barcode.writer import ImageWriter  # type: ignore
@@ -524,11 +565,41 @@ def barcode_to_image(
             f"Unknown barcode type {btype!r}. "
             f"Try: code128, code39, ean13, ean8, upc, isbn, gs1"
         ) from exc
-    obj = cls(data, writer=ImageWriter())
-    buf = io.BytesIO()
-    obj.write(buf)
-    buf.seek(0)
-    return to_width_bilevel(Image.open(buf), width)
+
+    # Try descending module widths (at 203 DPI -> 2px, 1px/module) until the
+    # rendered barcode fits within `width` without fractional scaling.
+    fitted: Optional[Image.Image] = None
+    for module_w, quiet_zone in ((0.25, 3.0), (0.2, 2.5), (0.15, 2.0), (0.125, 1.5)):
+        obj = cls(data, writer=ImageWriter())
+        buf = io.BytesIO()
+        obj.write(buf, options={
+            "dpi": 203,
+            "module_width": module_w,
+            "quiet_zone": quiet_zone,
+        })
+        buf.seek(0)
+        cand = Image.open(buf)
+        if cand.width <= width:
+            fitted = cand
+            break
+
+    if fitted is None:
+        raise ValueError(
+            f"{btype} barcode for {data!r} is too wide to fit cleanly in {width}px"
+        )
+
+    bw = _to_grayscale(fitted).point(lambda v: 255 if v >= 128 else 0).convert(
+        "1", dither=Image.Dither.NONE
+    )
+    # Integer upscale only if there is room, preserving exact bar ratios.
+    scale = max(1, width // bw.width)
+    if scale > 1:
+        bw = bw.resize((bw.width * scale, bw.height * scale), Image.Resampling.NEAREST)
+    if bw.width == width:
+        return bw
+    canvas = Image.new("1", (width, bw.height), color=255)
+    canvas.paste(bw, ((width - bw.width) // 2, 0))
+    return canvas
 
 
 # ---------------------------------------------------------------------------
@@ -550,18 +621,22 @@ def grid_to_image(
     if style == "grid":
         if cols < 1:
             raise ValueError(f"cols must be >= 1, got {cols}")
+        if row_height is not None and row_height < 1:
+            raise ValueError(f"row_height must be >= 1, got {row_height}")
         rh = row_height or max(20, width // cols)
         height = rh * rows + 4
         img = Image.new("1", (width, height), color=255)
         draw = ImageDraw.Draw(img)
         for c in range(cols + 1):
-            x = min(width - 1, c * (width // cols))
+            x = round(c * (width - 1) / cols)
             draw.line([(x, 0), (x, height - 1)], fill=0, width=1)
         for r in range(rows + 1):
             y = min(height - 1, r * rh)
             draw.line([(0, y), (width - 1, y)], fill=0, width=1)
         return img
     if style in ("ruled", "lined"):
+        if line_spacing < 1:
+            raise ValueError(f"line_spacing must be >= 1, got {line_spacing}")
         height = line_spacing * rows + 4
         img = Image.new("1", (width, height), color=255)
         draw = ImageDraw.Draw(img)

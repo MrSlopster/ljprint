@@ -130,6 +130,50 @@ def test_image_file_to_image_scales_to_width(tmp_path):
     assert img.height == 192
 
 
+def test_image_file_transparent_rgba_composites_white(tmp_path):
+    src = Image.new("RGBA", (32, 32), color=(0, 0, 0, 0))
+    path = tmp_path / "transparent.png"
+    src.save(path)
+    out = rendering.image_file_to_image(path, width=32, dither="threshold")
+    # Transparent black must become white (all 0xFF), not solid black.
+    assert set(out.tobytes()) == {0xFF}
+
+
+def test_image_file_16bit_grayscale_normalizes_midtones(tmp_path):
+    src = Image.new("I;16", (4, 1))
+    src.putpixel((0, 0), 0)
+    src.putpixel((1, 0), 16384)  # 25% gray -> ~64 -> below threshold 128 -> black
+    src.putpixel((2, 0), 49152)  # 75% gray -> ~192 -> above threshold 128 -> white
+    src.putpixel((3, 0), 65535)
+    path = tmp_path / "gray16.png"
+    src.save(path)
+    out = rendering.image_file_to_image(path, width=4, dither="threshold", threshold=128)
+    px = out.load()
+    assert px is not None
+    assert (px[0, 0], px[1, 0], px[2, 0], px[3, 0]) == (0, 0, 255, 255)
+
+
+def test_image_file_applies_exif_orientation(tmp_path):
+    src = Image.new("RGB", (40, 20), color=(255, 255, 255))
+    exif = src.getexif()
+    exif[274] = 6  # Rotate 90 CW -> 20x40 portrait -> scaled to 384x768
+    path = tmp_path / "rotated.jpg"
+    src.save(path, exif=exif)
+    out = rendering.image_file_to_image(path, width=384)
+    assert out.size == (384, 768)
+
+
+def test_image_file_bilevel_downscale_preserves_ink(tmp_path):
+    src = Image.new("1", (8, 1), color=255)
+    for x in range(0, 8, 2):
+        src.putpixel((x, 0), 0)
+    path = tmp_path / "checker.png"
+    src.save(path)
+    out = rendering.image_file_to_image(path, width=4, dither="threshold", threshold=130)
+    # 50% alternating pixels downscaled via grayscale must not vanish to all-white.
+    assert any(b != 0xFF for b in out.tobytes())
+
+
 def test_binarise_floyd_returns_mode_1():
     src = Image.new("L", (20, 20), color=128)
     out = rendering.binarise(src, dither="floyd")
@@ -245,6 +289,21 @@ def test_barcode_to_image_basic():
     assert img.width == 300
 
 
+def test_barcode_10_digit_code128_decodes_with_zbar(tmp_path):
+    import shutil
+    import subprocess
+
+    img = rendering.barcode_to_image("code128", "1234567890", width=384)
+    assert img.mode == "1"
+    assert img.width == 384
+    if shutil.which("zbarimg"):
+        p = tmp_path / "bc.png"
+        img.save(p)
+        res = subprocess.run(["zbarimg", "--quiet", "--raw", str(p)],
+                             capture_output=True, text=True, check=True)
+        assert res.stdout.strip() == "1234567890"
+
+
 def test_barcode_unknown_type_raises():
     with pytest.raises(ValueError):
         rendering.barcode_to_image("nonsense_type", "data", width=200)
@@ -280,13 +339,16 @@ def test_grid_invalid_cols_or_rows_raises():
         rendering.grid_to_image("grid", rows=5, cols=0)
     with pytest.raises(ValueError):
         rendering.grid_to_image("ruled", rows=0)
+    with pytest.raises(ValueError):
+        rendering.grid_to_image("ruled", rows=3, line_spacing=0)
 
 
-def test_grid_right_border_is_visible():
-    img = rendering.grid_to_image("grid", width=384, rows=4, cols=8)
+def test_grid_right_border_is_visible_even_for_non_divisor_cols():
+    img = rendering.grid_to_image("grid", width=384, rows=4, cols=7)
     px = img.load()
     assert px is not None
-    assert px[383, 0] == 0
+    # Sample middle of a row (not the top horizontal border) to verify the vertical edge.
+    assert px[383, 10] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -475,7 +537,7 @@ def _make_test_odt(path, pages: list[str]) -> None:
         dst.writestr("content.xml", content_xml, compress_type=zipfile.ZIP_DEFLATED)
 
 
-def test_odt_template_exists_and_matches_58mm_roll():
+def test_odt_template_exists_and_matches_48mm_printable_width():
     import zipfile
 
     assert TEMPLATE_ODT.is_file()
@@ -483,7 +545,7 @@ def test_odt_template_exists_and_matches_58mm_roll():
         assert zf.namelist()[0] == "mimetype"
         assert zf.read("mimetype") == b"application/vnd.oasis.opendocument.text"
         styles = zf.read("styles.xml").decode("utf-8")
-        assert 'fo:page-width="58mm"' in styles
+        assert 'fo:page-width="48mm"' in styles
 
 
 @pytest.mark.skipif(not ODT_TOOLS_AVAILABLE, reason="LibreOffice or poppler-utils not installed")
@@ -493,7 +555,7 @@ def test_odt_template_renders_to_384px_bilevel_image():
     img = images[0]
     assert img.mode == "1"
     assert img.width == 384
-    expected_h = round(384 * (100.0 / 58.0))
+    expected_h = round(384 * (100.0 / 48.0))
     assert abs(img.height - expected_h) <= 4
 
 

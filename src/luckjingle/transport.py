@@ -47,22 +47,26 @@ def resolve_service_chars(services) -> Optional[tuple[str, str, str]]:
         return None
     chars = list(service.characteristics)
 
-    def by_uuid(uuid: str):
-        return next((c for c in chars if c.uuid.lower() == uuid), None)
+    def by_uuid(pool, uuid: str):
+        return next((c for c in pool if c.uuid.lower() == uuid), None)
 
-    write = by_uuid(protocol.WRITE_CHAR_UUID)
+    writables = [
+        c for c in chars
+        if "write-without-response" in c.properties or "write" in c.properties
+    ]
+    write = by_uuid(writables, protocol.WRITE_CHAR_UUID)
     if write is None:
-        write = next((c for c in chars if "write-without-response" in c.properties), None)
+        write = next((c for c in writables if "write-without-response" in c.properties), None)
     if write is None:
-        write = next((c for c in chars if "write" in c.properties), None)
+        write = next(iter(writables), None)
     if write is None:
         return None
     notifies = sorted(
         (c for c in chars if c is not write and "notify" in c.properties),
         key=lambda c: c.uuid.lower(),
     )
-    response = by_uuid(protocol.RESPONSE_CHAR_UUID)
-    credit = by_uuid(protocol.CREDIT_CHAR_UUID)
+    response = by_uuid(notifies, protocol.RESPONSE_CHAR_UUID)
+    credit = by_uuid(notifies, protocol.CREDIT_CHAR_UUID)
     if response is None:
         response = next((c for c in notifies if c is not credit), None)
     if credit is None:
@@ -123,15 +127,18 @@ class PrinterTransport:
         try:
             await client.start_notify(credit_uuid, transport._on_credit)
             await client.start_notify(response_uuid, transport._on_response)
-        except Exception:
-            # start_notify can fail mid-handshake (flaky adapter, race with
-            # disconnect). Don't leak the open BleakClient.
-            await client.disconnect()
+            try:
+                await asyncio.wait_for(transport._mtu_ready.wait(), timeout=MTU_ANNOUNCE_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                LOGGER.warning("No MTU notification received; using default packet size.")
+        except BaseException:
+            # Cleanup on any failure including CancelledError so we never leak
+            # an open BleakClient during handshake or MTU wait.
+            try:
+                await client.disconnect()
+            except Exception as exc:
+                LOGGER.debug("connect cleanup disconnect error (ignored): %s", exc)
             raise
-        try:
-            await asyncio.wait_for(transport._mtu_ready.wait(), timeout=MTU_ANNOUNCE_TIMEOUT_S)
-        except asyncio.TimeoutError:
-            LOGGER.warning("No MTU notification received; using default packet size.")
         return transport
 
     async def disconnect(self) -> None:
@@ -191,12 +198,11 @@ class PrinterTransport:
                 listener(kind, payload)
             except Exception as exc:
                 LOGGER.warning("event listener raised: %s", exc)
-        # Consume the expectation atomically: only the FIRST notification
-        # after send becomes the reply. This closes the race where a fast
-        # second event arrives between event.set() and the waiter's `finally`
-        # block (which would otherwise clobber _last_response before the
-        # waiter reads it).
-        if self._expecting_reply:
+        # Consume the expectation atomically: only the FIRST non-event
+        # notification after send becomes the reply. Known unsolicited async
+        # events (such as label-paper error) go to listeners only so they can't
+        # masquerade as a synchronous query reply.
+        if self._expecting_reply and payload != protocol.LABEL_PAPER_ERROR_EVENT:
             self._last_response = payload
             self._response_event.set()
             self._expecting_reply = False

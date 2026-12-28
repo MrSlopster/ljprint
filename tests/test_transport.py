@@ -472,6 +472,82 @@ def test_resolve_service_chars_missing_notify_pair():
     assert resolve_service_chars([service]) is None
 
 
+def test_resolve_service_chars_ignores_non_writable_canonical_ff02():
+    """Canonical ff02 without write property must be skipped in favor of a
+    shifted writable characteristic."""
+    service = _FakeService(_uuid("ff00"), [
+        _FakeChar(_uuid("ff01"), ["notify"]),
+        _FakeChar(_uuid("ff02"), ["read"]),
+        _FakeChar(_uuid("ff03"), ["notify"]),
+        _FakeChar(_uuid("ff05"), ["write-without-response"]),
+    ])
+    resolved = resolve_service_chars([service])
+    assert resolved == (_uuid("ff05"), _uuid("ff01"), _uuid("ff03"))
+
+
+def test_label_error_event_during_exchange_does_not_satisfy_reply(transport_with_credit):
+    """An unsolicited LABEL_PAPER_ERROR_EVENT arriving during an active
+    exchange must be dispatched to listeners only and not returned as the reply."""
+    transport, client = transport_with_credit
+    events: list[tuple[str, bytes]] = []
+    transport.add_event_listener(lambda kind, payload: events.append((kind, payload)))
+
+    async def go():
+        task = asyncio.create_task(transport.exchange(protocol.cmd_status(), timeout=2.0))
+        await asyncio.sleep(0.01)
+        transport._on_response(None, bytearray(protocol.LABEL_PAPER_ERROR_EVENT))
+        await asyncio.sleep(0.01)
+        assert not task.done()
+        transport._on_response(None, bytearray(b"\x00"))
+        return await task
+
+    reply = asyncio.run(go())
+    assert reply == b"\x00"
+    assert any(k == "label_paper_error" for k, _ in events)
+
+
+def test_connect_cancellation_during_mtu_wait_disconnects_client(monkeypatch):
+    """Cancelling PrinterTransport.connect() while awaiting the MTU notice
+    must disconnect the BleakClient instead of leaking it."""
+    import luckjingle.transport as transport_mod
+
+    created: list = []
+
+    class _SlowMtuClient:
+        def __init__(self, mac, timeout=20.0):
+            self.connected = False
+            self.services = [
+                _FakeService(protocol.SERVICE_UUID, [
+                    _FakeChar(protocol.WRITE_CHAR_UUID, ["write-without-response"]),
+                    _FakeChar(protocol.RESPONSE_CHAR_UUID, ["notify"]),
+                    _FakeChar(protocol.CREDIT_CHAR_UUID, ["notify"]),
+                ])
+            ]
+            created.append(self)
+
+        async def connect(self):
+            self.connected = True
+
+        async def disconnect(self):
+            self.connected = False
+
+        async def start_notify(self, uuid, cb):
+            pass
+
+    monkeypatch.setattr(transport_mod, "BleakClient", _SlowMtuClient)
+
+    async def go():
+        task = asyncio.create_task(PrinterTransport.connect("AA:BB:CC:DD:EE:FF"))
+        await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert len(created) == 1
+    assert created[0].connected is False
+
+
 # ---------------------------------------------------------------------------
 # Disconnect / context manager
 # ---------------------------------------------------------------------------

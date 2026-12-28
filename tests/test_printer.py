@@ -64,6 +64,7 @@ def printer_with_mock():
         bytes([0x10, 0xFF, 0xF1, 0x45]): b"\xAA",           # stop job ack
         bytes([0x1F, 0x80]): b"OK",                         # paper type ack
         bytes([0x10, 0xFF, 0x10]): b"OK",                   # density ack
+        bytes([0x10, 0xFF, 0x15]): b"OK",                   # width ack
     })
     p = Printer("AA:BB:CC:DD:EE:FF", transport=cast(PrinterTransport, transport))
     return p, transport
@@ -268,3 +269,54 @@ def test_run_print_job_with_explicit_end_line_dots(printer_with_mock):
                                   preset=protocol.get_preset("normal"),
                                   end_line_dots=200))
     assert protocol.cmd_feed_dots(200) in transport.sent
+
+
+def test_run_print_job_invalid_end_line_dots_sends_nothing(printer_with_mock):
+    p, transport = printer_with_mock
+    with pytest.raises(ValueError):
+        asyncio.run(p._run_print_job(payload=protocol.cmd_raster_image(b"\x00" * 48, 48, 1),
+                                      preset=protocol.get_preset("normal"),
+                                      end_line_dots=0))
+    assert transport.sent == []
+
+
+def test_setter_raises_when_unacknowledged():
+    transport = MockTransport(replies={})
+    p = Printer("AA:BB:CC:DD:EE:FF", transport=cast(PrinterTransport, transport))
+    with pytest.raises(RuntimeError, match="did not acknowledge"):
+        asyncio.run(p.set_density(2))
+
+
+def test_get_status_rejects_multi_byte_reply():
+    transport = MockTransport(replies={
+        bytes([0x10, 0xFF, 0x40]): b"D1Y-KD",
+    })
+    p = Printer("AA:BB:CC:DD:EE:FF", transport=cast(PrinterTransport, transport))
+    with pytest.raises(RuntimeError, match="unexpected status reply"):
+        asyncio.run(p.get_status())
+
+
+def test_concurrent_print_jobs_do_not_interleave():
+    class _SlowTransport(MockTransport):
+        async def send(self, payload, *, wait_for=False, timeout=None):
+            await asyncio.sleep(0.01)
+            return await super().send(payload, wait_for=wait_for, timeout=timeout)
+
+    transport = _SlowTransport(replies={
+        bytes([0x10, 0xFF, 0xF1, 0x45]): b"\xAA",
+    })
+    p = Printer("AA:BB:CC:DD:EE:FF", transport=cast(PrinterTransport, transport))
+    raster = protocol.cmd_raster_image(b"\x00" * 48, 48, 1)
+    preset = protocol.get_preset("normal")
+
+    async def go():
+        await asyncio.gather(
+            p._run_print_job(payload=raster, preset=preset, end_line_dots=80),
+            p._run_print_job(payload=raster, preset=preset, end_line_dots=90),
+        )
+
+    asyncio.run(go())
+    # Each job is 5 writes (enable, wake, raster, feed, stop); the first stop
+    # must appear at index 4 before the second job's enable at index 5.
+    assert transport.sent[4] == protocol.cmd_stop_print_job()
+    assert transport.sent[5] == protocol.cmd_enable_printer(3)
